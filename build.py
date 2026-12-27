@@ -1,334 +1,291 @@
 #!/usr/bin/env python3
-"""Draws the profile's toys into assets/ from the contribution calendar. Stdlib only.
+"""Draws the profile's figures into assets/ and refreshes the blog links in README.md. Stdlib only.
 
     GH_TOKEN=$(gh auth token) python3 build.py
 
-rooftops.svg  a cat runs the year as a platformer: one building per week, taller = busier, five fish to catch
-scores.svg    arcade high-score board
-tank.svg      aquarium: the four biggest languages swim as fish
-mixtape.svg   cassette whose equaliser is the last two weeks and whose tape winds through the year
-year.svg      the cat naps on a progress bar for the year
-chalk.svg     chalkboard sketch of contributions by weekday
+sea     the last year of contributions as an ASCII sea, one swell per week, with the
+        whale from zichuanxu.me below it and the cat sailing over it
+neck    ToolBottleneckBench: many tools, one narrow opening
+memory  MemShift: 48 remembered items, some noticed as changed, fewer of them repaired
+loop    Closing the loop: a thought that circles, then gets out
+
+Each figure is written twice, for GitHub's light and dark themes.
 """
 import datetime
+import html
 import json
 import math
 import os
 import random
 import re
 import sys
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-OUT = Path(__file__).parent / "assets"
+ROOT = Path(__file__).parent
+OUT = ROOT / "assets"
 LOGIN = os.environ.get("GITHUB_REPOSITORY_OWNER", "zichuanxu")
+FEED = "https://zichuanxu.me/feed.xml"
 
-# 3x5 pixel font, each glyph is 5 rows of 3 bits.
-FONT = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-:.! %+#", """
-010101111101101 110101110101110 011100100100011 110101101101110 111100110100111 111100110100100
-011100101101011 101101111101101 111010010010111 001001001101010 101101110101101 100100100100111
-101111111101101 110101101101101 111101101101111 110101110100100 010101101110011 110101110101101
-011100010001110 111010010010010 101101101101111 101101101101010 101101111111101 101101010101101
-101101010010010 111001010100111 111101101101111 010110010010111 110001010100111 110001010001110
-101101111001001 111100110001110 011100111101111 111001010010010 111101111101111 111101111001110
-000000111000000 000010000010000 000000000000010 010010010000010 000000000000000 101001010100101 000010111010000
-101111101111101""".split()))
+# The palette of zichuanxu.me. `paper` is GitHub's own page colour, so the figures sit on the page without a card.
+THEMES = {
+    "light": dict(ink="#1F201E", mute="#5E615F", faint="#A9ACA8", blue="#1834D4", whale="#1E3E8A", cat="#1F201E", paper="#FFFFFF"),
+    "dark": dict(ink="#ECECE7", mute="#A3A6A4", faint="#565A60", blue="#93A3FF", whale="#8AA8FF", cat="#1B1D21", paper="#0D1117"),
+}
+MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace"
+SERIF = "'Instrument Serif',Georgia,'Times New Roman',serif"
 
-CAT_RUN = ["#.......#.#.", "#.......####", ".#..#####.##", ".###########", "..#########.", "..########.."]
-LEGS = ([".#..#..#..#.", ".#........#."], ["...#.##.#...", "...#....#..."])
-PEEK = [".#.......#.", ".##.....##.", ".#########.", "###.###.###"]  # the cat's ears and eyes, seen from the front
-FISH = ["#...##.", "##.####", "#######", "##.####", "#...##."]
-SWIMMER = ["#...###..", "##.#####.", "######.##", "##.#####.", "#...###.."]
-LOAF = ["#.#........", "###.......#", "##########.", "##########.", ".########.."]
-INK, CREAM = "#2b2d42", "#fff3d6"
+WHALE = r"""
+           %#
+        888M
+ &&%   &8WW
+ M#&#8 %8&                 &&         #M%WMMM
+  &%%&M8%                W&&W8#W%#&%M&#%8W#8%W&8W#8
+    %W#MW%MM%8W8W8M&%%%%M8&888M8W%%88WW8W#&8#&W&M88W&
+          &#W%%%&M##&%#MM8M&WMW%888WM#W   &##W%W%&MM%8%M
+               8W&#%##M%#%&#W#MM#8M8%W& O %M%M%88MM8#8#
+                   o··%WM%&%Mxxxoxo%##W88M########%&··W
+                        ~;:rrxox+r#W#W&%WM%8888~~·;·+
+                           ++SSSr;::~;~·;:·~;:~;::o
+                          xSrxx  %~:::;~;~·::::
+                        oSoxox      Sx
+                       xSox        S
+                     r+
+""".strip("\n").split("\n")
+
+# A black cat in blue headphones, sitting in a paper boat. (0, 0) is the waterline amidships.
+SAILOR = """<path d="M2 -14L21 -46L36 -14Z" fill="{paper}" stroke="{ink}" stroke-width="1.8" stroke-linejoin="round"/><path d="M21 -46L23 -14" stroke="{ink}" stroke-width="1.2"/>
+<path d="M-17 -8C-19 -24 -14 -31 -13 -34C-17 -38 -19 -43 -18 -48L-19 -61L-9 -55Q-4 -57 1 -55L11 -61L10 -48C11 -42 8 -37 4 -34C10 -28 12 -18 12 -8Z" fill="{cat}" stroke="{ink}" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M-17 -46C-16 -62 8 -62 9 -46" fill="none" stroke="{blue}" stroke-width="3"/>
+<rect x="-21" y="-49" width="6" height="12" rx="3" fill="{blue}"/><rect x="7" y="-49" width="6" height="12" rx="3" fill="{blue}"/>
+<path d="M-10 -45q2.5 -3 5 0q-2.5 2.5 -5 0zM-1 -45q2.5 -3 5 0q-2.5 2.5 -5 0z" fill="#C9F2DC"/>
+<path d="M-44 -20L4 -13L52 -20L33 9H-25Z" fill="{paper}" stroke="{ink}" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M-25 9L4 -13L33 9" fill="none" stroke="{ink}" stroke-width="1.2" stroke-linejoin="round"/>"""
 
 
-def bitmap(rows, x, y, s, fill, on="#", attrs="", cls=""):
-    """One path for a bitmap: an s-tall strip per horizontal run of `on` cells."""
-    d = "".join(f"M{x + m.start() * s} {y + r * s}h{len(m[0]) * s}v{s}h-{len(m[0]) * s}z"
-                for r, row in enumerate(rows) for m in re.finditer(f"[{on}]+", row))
-    return f'<path class="px {cls}" d="{d}" fill="{fill}" {attrs}/>'
-
-
-def text(s, x, y, size, fill, attrs="", cls=""):
-    rows = [" ".join(FONT.get(ch, FONT[" "])[r * 3:r * 3 + 3] for ch in s) for r in range(5)]
-    return bitmap(rows, x, y, size, fill, "1", attrs, cls)
-
-
-def centered(s, cx, y, size, fill, attrs=""):
-    return text(s, round(cx - (len(s) * 4 - 1) * size / 2), y, size, fill, attrs)
+def mono(x, y, s, size=10, step=6):
+    """A line of ASCII pinned to a grid of `step`-wide cells, whatever monospace font the reader has."""
+    lead = len(s) - len(s.lstrip(" "))
+    s = s.strip(" ")
+    if not s:
+        return ""
+    width = f' textLength="{len(s) * step:g}"' if len(s) > 1 else ""
+    s = html.escape(s.replace(" ", "\u00a0"))  # no-break spaces: plain runs of them would collapse
+    return f'<text x="{x + lead * step:g}" y="{y:g}" font-size="{size}"{width}>{s}</text>'
 
 
 def svg(w, h, body, css=""):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">\n'
-            f'<style>.px{{shape-rendering:crispEdges}}\n@keyframes blink{{0%,49%{{opacity:1}}50%,100%{{opacity:0}}}}\n{css}\n'
-            f'@media (prefers-reduced-motion:reduce){{*{{animation:none!important}}}}</style>\n{body}\n</svg>\n')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="{MONO}">\n<style>{css}\n'
+            '.still{display:none}\n@media (prefers-reduced-motion:reduce){*{animation:none!important}.moving{display:none}.still{display:inline}}</style>\n'
+            f'{body}\n</svg>\n')
 
 
-def longest_run(counts):
-    best = run = 0
-    for c in counts:
-        run = run + 1 if c else 0
-        best = max(best, run)
-    return best
+def smooth(v, r=1):
+    """Moving average, so weeks read as swells instead of steps."""
+    return [sum(v[max(0, i - r):i + r + 1]) / len(v[max(0, i - r):i + r + 1]) for i in range(len(v))]
 
 
-assert longest_run([0, 1, 2, 0, 3]) == 2 and longest_run([]) == 0
+def swell(totals, n):
+    """Weekly totals as n heights in 0..1, eased between weeks. Log scale: one huge week must not flatten the rest."""
+    top = math.log1p(max(max(totals), 1))
+    v = smooth([math.log1p(t) / top for t in totals])
+    out = []
+    for i in range(n):
+        p = i / (n - 1) * (len(v) - 1)
+        k = min(int(p), len(v) - 2)
+        e = (1 - math.cos((p - k) * math.pi)) / 2
+        out.append(v[k] * (1 - e) + v[k + 1] * e)
+    return out
 
 
-def during(a, b, dur):
-    """SMIL that shows an element only between fractions a and b of the loop."""
-    vals, times = ["1"], [f"{a:.4f}" if a > 0 else "0"]
-    if a > 0:
-        vals, times = ["0"] + vals, ["0"] + times
-    if b < 1:
-        vals, times = vals + ["0"], times + [f"{b:.4f}"]
-    return (f'<animate attributeName="opacity" calcMode="discrete" values="{";".join(vals)}" '
-            f'keyTimes="{";".join(times)}" dur="{dur}s" repeatCount="indefinite"/>')
+assert smooth([3, 3, 3]) == [3, 3, 3] and all(0 <= h <= 1 for h in swell([0, 5, 900, 0], 40)) and swell([0, 0], 5) == [0] * 5
 
 
-def curve_length(p0, c, p1, n=24):
-    pts = [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * c[0] + t * t * p1[0],
-            (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * c[1] + t * t * p1[1]) for t in (i / n for i in range(n + 1))]
-    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+def sea(days, c):
+    w, h, step, row = 860, 462, 6, 11
+    cols, rows = w // step + 1, h // row
+    weeks = [days[i:i + 7] for i in range(0, len(days), 7)]
+    level = [288 - 100 * v for v in swell([sum(d["contributionCount"] for d in wk) for wk in weeks], cols)]
+    calm = smooth(level, 4)  # what the boat follows
+    rnd = random.Random(5)  # fixed seed: the water keeps its texture between daily rebuilds
 
+    # Sky: the name, then the crescent and satellite of the site's mark.
+    b = [f'<g font-family="{SERIF}" fill="{c["ink"]}"><text class="name" x="2" y="72" font-size="78" letter-spacing="-1.5">Zichuan Xu<tspan fill="{c["blue"]}">.</tspan></text>'
+         f'<text class="tag" x="4" y="114" font-size="27" font-style="italic">Building <tspan fill="{c["blue"]}">agents</tspan> that hold up outside the demo.</text></g>']
+    moon = ""
+    for r in range(11):
+        line = ""
+        for k in range(19):
+            x, y = (k - 9) / 9.3, (r - 5) / 5.4
+            lit = x * x + y * y < 1 and (x + .52) ** 2 + (y + .12) ** 2 > .82
+            line += rnd.choice("%&8#W" if x > .55 else "xo+S") if lit else " "
+        moon += mono(-57, (r - 5) * 10 + 4, line, 9)
+    b.append(f'<g transform="translate(772 74)"><g fill="{c["ink"]}">{moon}</g>'
+             f'<g transform="rotate(-20)"><ellipse rx="80" ry="24" fill="none" stroke="{c["faint"]}" stroke-dasharray="1 5" stroke-linecap="round"/>'
+             f'<circle class="still" cx="-74" cy="9" r="4.5" fill="{c["blue"]}"/><circle class="moving" r="4.5" fill="{c["blue"]}">'
+             '<animateMotion dur="24s" begin="-9s" repeatCount="indefinite" path="M80 0A80 24 0 1 1 -80 0A80 24 0 1 1 80 0"/></circle></g></g>')
 
-def rooftops(weeks):
-    w, h, ground = 800, 280, 262
-    rnd = random.Random(7)  # fixed seed: stars and windows stay put between daily rebuilds
-    totals = [sum(d["contributionCount"] for d in wk["contributionDays"]) for wk in weeks]
-    pitch = (w - 24) / len(weeks)
-    bw = pitch - 2
-    b = ['<defs><linearGradient id="sky" x2="0" y2="1"><stop offset="0" stop-color="#2a1b6b"/><stop offset=".5" stop-color="#6a2c91"/>'
-         '<stop offset=".85" stop-color="#e0527a"/><stop offset="1" stop-color="#ffb26b"/></linearGradient>'
-         f'<clipPath id="c"><rect width="{w}" height="{h}" rx="14"/></clipPath></defs>',
-         f'<g clip-path="url(#c)"><rect width="{w}" height="{h}" fill="url(#sky)"/>']
-    for _ in range(46):
-        b.append(f'<rect class="st" x="{rnd.randrange(8, w - 8)}" y="{rnd.randrange(8, 130)}" width="2" height="2" fill="#fff" '
-                 f'style="animation-delay:-{rnd.random() * 4:.1f}s"/>')
-    b.append('<circle cx="704" cy="54" r="21" fill="#fff3d6"/><circle cx="697" cy="48" r="4" fill="#ecdcb4"/>'
-             '<circle cx="711" cy="61" r="3" fill="#ecdcb4"/><circle cx="709" cy="45" r="2" fill="#ecdcb4"/>')
+    # Deep water: sparse, thinning toward the sea floor.
+    deep = ""
+    for r in range(rows - 2):
+        line = ""
+        for k in range(cols):
+            under = r * row - level[k]
+            line += rnd.choice("··:~°") if under > 34 and rnd.random() < .17 * math.exp(-under / 90) else " "
+        deep += mono(0, r * row, line)
+    b.append(f'<g class="drift" fill="{c["whale"]}" opacity=".5">{deep}</g>')
 
-    roofs, lit = [], ""
-    for i, (wk, tot) in enumerate(zip(weeks, totals)):
-        x = 12 + i * pitch
-        bh = 14 + 150 * math.log1p(tot) / math.log1p(max(max(totals), 1))
-        y = ground - bh
-        roofs.append((x + bw / 2, y))
-        b.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh + 20:.1f}" fill="{("#120e2e", "#1a1542")[i % 2]}"/>')
-        share = sum(1 for d in wk["contributionDays"] if d["contributionCount"]) / 7  # active days light the windows
-        for wy in range(int(y) + 5, ground - 6, 9):
-            for wx in (x + 2.5, x + bw - 5.5):
-                if rnd.random() < share * .8:
-                    if rnd.random() < .06:
-                        b.append(f'<rect class="st" x="{wx:.1f}" y="{wy}" width="3" height="4" fill="#ffd76a" style="animation-delay:-{rnd.random() * 4:.1f}s"/>')
-                    else:
-                        lit += f"M{wx:.1f} {wy}h3v4h-3z"
-    b.append(f'<path d="{lit}" fill="#ffd76a"/><rect y="{ground}" width="{w}" height="{h - ground}" fill="#0c0920"/>')
-    tx, ty = roofs[max(range(len(totals)), key=totals.__getitem__)]
-    b.append(f'<rect x="{tx - .5:.1f}" y="{ty - 14:.1f}" width="1" height="14" fill="#120e2e"/>'
-             f'<circle cx="{tx:.1f}" cy="{ty - 15:.1f}" r="1.8" fill="#ff5d73" style="animation:blink 1.2s infinite"/>')
+    # The whale, cut into strips so that the beat travels down its body to the tail.
+    strips, wide = "", max(map(len, WHALE))
+    for s in range(0, wide, 3):
+        flex = (1 - s / wide) ** 2
+        strips += (f'<g class="fin" style="--b:{1 + 11 * flex:.1f}px;animation-delay:-{4 * s / wide:.2f}s">'
+                   + "".join(mono(s * 5.4, r * 8.8, line[s:s + 3], 9, 5.4) for r, line in enumerate(WHALE)) + "</g>")
+    b.append(f'<g class="whale" fill="{c["whale"]}"><g class="dive">{strips}</g></g>')
 
-    # The run: walk across level roofs, jump between uneven ones, in from the left and out to the right.
-    pts = [(-24, ground)] + roofs + [(w + 24, ground)]
-    d, lens = f"M{pts[0][0]} {pts[0][1]}", [0.0]
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
-        if abs(y0 - y1) < 1:
-            d += f"L{x1:.1f} {y1:.1f}"
-            lens.append(lens[-1] + x1 - x0)
-        else:
-            c = ((x0 + x1) / 2, min(y0, y1) - 16)
-            d += f"Q{c[0]:.1f} {c[1]:.1f} {x1:.1f} {y1:.1f}"
-            lens.append(lens[-1] + curve_length((x0, y0), c, (x1, y1)))
-    dur = round(max(20, lens[-1] / 75), 1)
+    # The cat sails the year from its first week to this one.
+    course = f"M-50 {calm[0] + 4:.0f}" + "".join(f"L{k * step} {calm[k] + 4:.0f}" for k in range(0, cols, 4)) + f"L{w + 50} {calm[-1] + 4:.0f}"
+    sailor, at = SAILOR.format(**c), round(cols * .58)
+    b.append(f'<g class="moving"><animateMotion dur="96s" begin="-52s" repeatCount="indefinite" rotate="auto" path="{course}"/><g class="bob">{sailor}</g></g>'
+             f'<g class="still" transform="translate({at * step} {calm[at] + 4:.0f})">{sailor}</g>')
 
-    # The year is cut into five stretches; a fish waits on each one's busiest week
-    # and is eaten the moment the cat lands there.
-    n = len(totals)
-    busiest = [max(range(k * n // 5, (k + 1) * n // 5), key=totals.__getitem__) for k in range(5)]
-    eaten = [lens[i + 1] / lens[-1] for i in busiest]
-    for i, at in zip(busiest, eaten):
-        fx, fy = roofs[i]
-        b.append(bitmap(FISH, round(fx) - 7, round(fy) - 16, 2, "#7fe7ff").replace("/>", f">{during(0, at, dur)}</path>"))
-    for n, (a, z) in enumerate(zip([0] + eaten, eaten + [1])):
-        b.append(text(f"FISH {n}", 24, 22, 3, "#fff3d6").replace("/>", f">{during(a, z, dur)}</path>"))
+    # The surface: a few frames of ripple riding on the year's swell.
+    frames = 10
+    for f in range(frames):
+        crest, wash = ([[" "] * cols for _ in range(rows)] for _ in range(2))
+        ys = [level[k] + 3.2 * math.sin(2 * math.pi * (k / 11 - f / frames)) + 1.6 * math.sin(2 * math.pi * (k / 5 + f / frames)) for k in range(cols)]
+        for k, y in enumerate(ys):
+            r, slope = int(y // row), ys[min(k + 1, cols - 1)] - ys[max(k - 1, 0)]
+            crest[r][k] = "/" if slope < -9 else "\\" if slope > 9 else "\"~-._"[int(y % row / row * 5)]
+            for d, marks in ((1, "~≈~≈~"), (2, "≈~~ ~"), (3, "~ · ~ "), (4, " ·  ~  ")):
+                wash[r + d][k] = marks[(k * 7 + d * 3 + (k + f * (d % 2 * 2 - 1)) // 5) % len(marks)]
+        body, line = ("".join(mono(0, r * row + 9, "".join(cells)) for r, cells in enumerate(grid)) for grid in (wash, crest))
+        b.append(f'<g class="f{" f0" if not f else ""}" style="animation-delay:{f * .24 - 2.4:.2f}s"><g opacity=".5">{body}</g><g font-weight="700">{line}</g></g>')
 
-    legs = "".join(bitmap(CAT_RUN + rows, 0, 0, 3, "#fff3d6", attrs=f'style="animation-delay:-{k * .15}s"', cls="leg") for k, rows in enumerate(LEGS))
-    b.append(f'<g><animateMotion dur="{dur}s" repeatCount="indefinite" path="{d}"/><g transform="translate(-18 -24)">{legs}</g></g></g>')
-    css = """@keyframes tw{0%,100%{opacity:1}50%{opacity:.2}}
-.st{animation:tw 4s infinite}
-.leg{animation:blink .3s infinite}"""
+    # Months along the sea floor.
+    marks, seen = "", None
+    for i, wk in enumerate(weeks):
+        month = datetime.date.fromisoformat(wk[0]["date"]).strftime("%b").lower()
+        if month != seen and 0 < i < len(weeks) - 2:
+            marks += f'<text x="{i / (len(weeks) - 1) * w:.0f}" y="{h - 6}">{month}</text>'
+        seen = month
+    b.append(f'<g class="months" font-size="11" fill="{c["mute"]}">{marks}</g>')
+    css = f""".f{{visibility:hidden;fill:{c["blue"]};animation:f 2.4s step-end infinite}}.f0{{visibility:visible}}
+@keyframes f{{0%{{visibility:visible}}10%,100%{{visibility:hidden}}}}
+.whale{{transform:translate(330px,310px);animation:swim 88s linear -42s infinite}}
+@keyframes swim{{from{{transform:translate(-320px,316px)}}to{{transform:translate(880px,304px)}}}}
+.dive{{animation:dive 13s ease-in-out infinite}}@keyframes dive{{50%{{transform:translateY(-13px)}}}}
+.fin{{animation:fin 4s ease-in-out infinite}}@keyframes fin{{0%,100%{{transform:translateY(calc(var(--b)*-1))}}50%{{transform:translateY(var(--b))}}}}
+.drift{{animation:drift 17s ease-in-out infinite alternate}}@keyframes drift{{from{{transform:translateX(-7px)}}to{{transform:translateX(7px)}}}}
+.bob{{animation:bob 2.4s ease-in-out infinite}}@keyframes bob{{50%{{transform:translateY(2.5px)}}}}
+@media (max-width:520px){{.months{{display:none}}.name{{font-size:96px}}.tag{{font-size:33px}}}}"""
     return svg(w, h, "\n".join(b), css)
 
 
-def scores(rows):
-    b = ['<defs><pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="1" fill="#000" opacity=".22"/></pattern></defs>',
-         '<rect x="1" y="1" width="398" height="298" rx="14" fill="#14122e" stroke="#3a3570" stroke-width="2"/>', centered("HIGH SCORES", 200, 30, 5, "#ffd23f")]
-    colors = ("#ff5d73", "#ff9f43", "#ffd23f", "#5ee6a8", "#62c8ff")
-    for i, (label, value) in enumerate(sorted(rows, key=lambda r: -r[1])):
-        line = f'{("1ST", "2ND", "3RD", "4TH", "5TH")[i]} {label:<12}{value:>6}'
-        b.append(centered(line, 200, 84 + i * 34, 4, colors[i], f'style="animation:in 1ms {(i + 1) * .35:.2f}s backwards"'))
-    b.append(centered("PRESS START", 200, 264, 3, "#fff3d6", 'style="animation:blink 1.1s infinite"'))
-    b.append('<rect width="400" height="300" rx="14" fill="url(#scan)"/>')
-    return svg(400, 300, "\n".join(b), "@keyframes in{from{opacity:0}}")
+def neck(c):
+    """Glyphs crowd into a funnel and leave it one at a time, in blue."""
+    w, h, rnd = 270, 150, random.Random(2)
+    b = [f'<g fill="none" stroke="{c["ink"]}" stroke-width="1.5" stroke-linecap="round"><path d="M12 16C92 16 112 66 150 66H258"/><path d="M12 134C92 134 112 84 150 84H258"/></g>']
+    for i in range(30):
+        y, at, dur, glyph = rnd.uniform(28, 122), i / 30, 11, rnd.choice("oxS+%#&8")
+        clock = f'dur="{dur}s" begin="-{at * dur:.1f}s" repeatCount="indefinite"'
+        # held up at the mouth, then quick through the opening
+        b.append(f'<g class="moving"><animateMotion {clock} calcMode="linear" keyPoints="0;.44;1" keyTimes="0;.86;1" path="M6 {y:.0f}C70 {y:.0f} 96 {75 + (y - 75) * .5:.0f} 134 75H262"/>'
+                 f'<text y="4" font-size="12" text-anchor="middle" fill="{c["mute"]}">{html.escape(glyph)}<animate attributeName="fill" calcMode="discrete" values="{c["mute"]};{c["blue"]}" keyTimes="0;.87" {clock}/></text></g>')
+        x = 14 + at * 100
+        b.append(f'<text class="still" x="{x:.0f}" y="{79 + (y - 75) * (1 - x / 170):.0f}" font-size="12" fill="{c["mute"]}">{html.escape(glyph)}</text>')
+    b += [f'<text class="still" x="{x}" y="79" font-size="12" fill="{c["blue"]}">{g}</text>' for x, g in ((168, "x"), (204, "o"), (244, "8"))]
+    return svg(w, h, "\n".join(b))
 
 
-def tank(langs):
-    """langs: [(name, share of all code)], biggest first."""
-    rnd = random.Random(3)
-    box = 'x="28" y="44" width="344" height="204" rx="10"'
-    b = ['<defs><linearGradient id="w" x2="0" y2="1"><stop offset="0" stop-color="#4fd8d2"/><stop offset="1" stop-color="#1a5fb0"/></linearGradient>'
-         f'<clipPath id="t"><rect {box}/></clipPath></defs>',
-         '<rect width="400" height="300" rx="14" fill="#2c2250"/>',
-         bitmap(PEEK, 290, 18, 4, CREAM, cls="peek"),  # ears stay up, eyes pop over the lid now and then
-         f'<rect {box} fill="url(#w)"/><g clip-path="url(#t)">']
-    b += [f'<path d="M{x} 44h{w}l-{w + 30} 204h-{w}z" fill="#fff" opacity=".07"/>' for x, w in ((110, 46), (210, 26), (318, 54))]
-    b.append('<path d="M28 232Q80 220 140 230T260 228T372 224V248H28Z" fill="#f2d9a0"/>'
-             '<circle cx="96" cy="238" r="4" fill="#d9b978"/><circle cx="238" cy="240" r="5" fill="#d9b978"/><circle cx="330" cy="236" r="3" fill="#d9b978"/>')
-    for x, hgt, color, delay in ((58, 76, "#1fa77a", 0), (72, 52, "#39c88f", 1.2), (300, 92, "#1fa77a", .6), (316, 60, "#39c88f", 2), (342, 40, "#1fa77a", 1.5)):
-        b.append(f'<path class="weed" d="M{x} 238q-9 -{hgt / 4:.0f} 0 -{hgt / 2:.0f}t0 -{hgt / 2:.0f}" fill="none" stroke="{color}" stroke-width="6" '
-                 f'stroke-linecap="round" style="animation-delay:-{delay}s"/>')
-    for _ in range(8):
-        b.append(f'<circle class="bub" cx="{rnd.randrange(44, 356)}" cy="240" r="{rnd.choice((2, 3, 4))}" fill="none" stroke="#fff" stroke-opacity=".75" '
-                 f'style="animation-duration:{rnd.uniform(5, 9):.1f}s;animation-delay:-{rnd.uniform(0, 9):.1f}s"/>')
-    for i, ((name, share), y, s, color) in enumerate(zip(langs, (60, 104, 146, 186), (5, 4, 3, 3), ("#ff7a59", "#ffd23f", "#ff8fc7", "#c8f76a"))):
-        label = f"{name.upper()[:10]} {round(share * 100)}%"
-        clock = f"animation-duration:{11 + i * 3}s;animation-delay:-{i * 2.7}s"
-        travel = 328 - max(9 * s, (len(label) * 4 - 1) * 2)
-        b.append(f'<g class="swim" style="--d:{travel}px;{clock}">' + bitmap(SWIMMER, 36, y, s, color, attrs=f'style="{clock}"', cls="flip")
-                 + text(label, 36, y + 5 * s + 4, 2, "#fff", 'opacity=".9"') + "</g>")
-    b.append(f'</g><path d="M42 58h16l-12 44h-16z" fill="#fff" opacity=".13"/><rect {box} fill="none" stroke="#dff6ff" stroke-opacity=".8" stroke-width="4"/>'
-             '<rect x="22" y="36" width="356" height="12" rx="4" fill="#15102e"/><rect y="250" width="400" height="6" fill="#4a3d7a"/>'
-             '<path d="M0 256h400v30a14 14 0 0 1-14 14H14a14 14 0 0 1-14-14z" fill="#211a3f"/>')
-    css = """@keyframes swim{0%,100%{transform:translateX(0)}50%{transform:translateX(var(--d))}}
-@keyframes flip{0%,49.99%{transform:scaleX(1)}50%,100%{transform:scaleX(-1)}}
-@keyframes sway{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg)}}
-@keyframes bub{0%{transform:translateY(0);opacity:0}12%{opacity:1}100%{transform:translateY(-190px);opacity:0}}
-@keyframes peek{0%,62%,100%{transform:translateY(13px)}70%,92%{transform:translateY(0)}}
-.swim{animation:swim ease-in-out infinite}
-.flip{transform-box:fill-box;transform-origin:center;animation:flip linear infinite}
-.weed{transform-box:fill-box;transform-origin:50% 100%;animation:sway 5s ease-in-out infinite}
-.bub{animation:bub linear infinite}
-.peek{animation:peek 9s ease-in-out infinite}"""
-    return svg(400, 300, "\n".join(b), css)
+def memory(c):
+    """48 items. A shift passes; a ring marks each change that was noticed, solid blue the ones also put right."""
+    w, h = 270, 150
+    changed = random.Random(9).sample(range(48), 17)
+    b = []
+    for i in range(48):
+        x, y = 25 + i % 12 * 20, 45 + i // 12 * 20
+        b.append(f'<circle cx="{x}" cy="{y}" r="2.5" fill="{c["faint"]}"/>')
+        if i in changed:
+            delay = f'style="animation-delay:{(i % 12) * .09:.2f}s"'
+            b.append(f'<circle class="saw" cx="{x}" cy="{y}" r="7" fill="{c["paper"]}" stroke="{c["blue"]}" stroke-width="1.5" {delay}/>')
+            b.append(f'<circle class="fix" cx="{x}" cy="{y}" r="7" fill="{c["blue"]}" {delay}/>' if i in changed[:8] else
+                     f'<path class="fix" d="M{x - 2.5} {y - 2.5}l5 5m0 -5l-5 5" stroke="{c["ink"]}" stroke-width="1.5" stroke-linecap="round" {delay}/>')
+    b.append(f'<path class="shift" d="M14 28V122" stroke="{c["ink"]}" stroke-width="1.5" stroke-linecap="round"/>')
+    css = """.saw{animation:saw 9s infinite backwards}@keyframes saw{0%,6%{opacity:0}10%,92%{opacity:1}98%,100%{opacity:0}}
+.fix{animation:fix 9s infinite backwards}@keyframes fix{0%,34%{opacity:0}40%,92%{opacity:1}98%,100%{opacity:0}}
+.shift{opacity:0;animation:shift 9s linear infinite}@keyframes shift{0%,5%{opacity:0;transform:none}6%{opacity:1}18%{opacity:1;transform:translateX(242px)}19%,100%{opacity:0;transform:translateX(242px)}}"""
+    return svg(w, h, "\n".join(b), css)
 
 
-def mixtape(counts, today):
-    wound = today.timetuple().tm_yday / 366  # the tape moves from the left reel to the right over the year
-    top = max(max(counts), 1)
-    b = [f'<rect x="24" y="40" width="352" height="224" rx="14" fill="#f6ecd4" stroke="{INK}" stroke-width="4"/>',
-         f'<rect x="44" y="56" width="312" height="134" rx="8" fill="#fffaf0" stroke="{INK}" stroke-width="2"/>']
-    b += [f'<rect x="45" y="{172 + k * 6}" width="310" height="6" fill="{c}"/>' for k, c in enumerate(("#ff5d73", "#ffd23f", "#2ec4b6"))]
-    b.append(centered(f"COMMIT MIX {today:%b %Y}".upper(), 200, 67, 3, INK))
-    b.append(f'<rect x="118" y="96" width="164" height="62" rx="31" fill="{INK}"/>')
-    teeth = "".join(f'<rect x="-2" y="-10" width="4" height="5" fill="{INK}" transform="rotate({a})"/>' for a in range(0, 360, 60))
-    for cx, share in ((154, 1 - wound), (246, wound)):
-        b.append(f'<g transform="translate({cx} 127)"><circle r="{12 + 15 * share:.1f}" fill="#6b4630"/>'
-                 f'<g class="reel"><circle r="10" fill="#fffaf0"/>{teeth}</g></g>')
-    # Equaliser: one bar per day, last week on the left and this week on the right.
-    for i, c in enumerate(counts[-14:]):
-        hgt = 6 + 9 * min(4, math.ceil(4 * math.log1p(c) / math.log1p(top)))
-        x = (56 if i < 7 else 290 - 56) + i * 8
-        b.append(f'<rect class="eq" x="{x}" y="{158 - hgt}" width="6" height="{hgt}" fill="{("#ff5d73", "#2ec4b6")[i >= 7]}" '
-                 f'style="animation-delay:-{(i * 7 % 10) / 10}s"/>')
-    b.append(f'<path d="M96 262L112 212H288L304 262Z" fill="#eadfc0" stroke="{INK}" stroke-width="3" stroke-linejoin="round"/>'
-             f'<circle cx="150" cy="240" r="6" fill="{INK}"/><circle cx="250" cy="240" r="6" fill="{INK}"/>'
-             f'<rect x="188" y="234" width="24" height="12" rx="2" fill="none" stroke="{INK}" stroke-width="2"/>')
-    b += [f'<circle cx="{x}" cy="{y}" r="4" fill="none" stroke="{INK}" stroke-width="2"/>' for x in (38, 362) for y in (54, 250)]
-    css = """@keyframes spin{to{transform:rotate(360deg)}}
-@keyframes eq{0%,100%{transform:scaleY(1)}50%{transform:scaleY(.5)}}
-.reel{transform-box:fill-box;transform-origin:center;animation:spin 3s linear infinite}
-.eq{transform-box:fill-box;transform-origin:50% 100%;animation:eq 1s ease-in-out infinite}"""
-    return svg(400, 300, "\n".join(b), css)
+def loop(c):
+    """A thought goes round and round; then a way out is drawn."""
+    w, h, n = 270, 150, 34
+    cx, cy, rx, ry = 108, 75, 82, 50
+    ring = f"M{cx + rx} {cy}A{rx} {ry} 0 1 1 {cx - rx} {cy}A{rx} {ry} 0 1 1 {cx + rx} {cy}"
+    out = f"M{cx} {cy - ry}C{cx + 60} {cy - ry} {cx + 100} {cy - ry - 2} {w - 14} {cy - ry - 11}"  # off at a tangent
+    b = [f'<path d="{ring}" fill="none" stroke="{c["faint"]}" stroke-dasharray="1 5" stroke-linecap="round"/>']
+    for i, ch in enumerate("wait, let me check that again. "):
+        if ch == " ":
+            continue
+        a = 2 * math.pi * i / n
+        glyph = f'font-size="12" text-anchor="middle" fill="{c["mute"]}">{ch}</text>'
+        b.append(f'<g class="moving"><animateMotion dur="20s" begin="-{20 * i / n:.2f}s" repeatCount="indefinite" rotate="auto" path="{ring}"/><text y="4" {glyph}</g>'
+                 f'<text class="still" x="{cx + rx * math.cos(a):.0f}" y="{cy + ry * math.sin(a) + 4:.0f}" {glyph}')
+    b.append(f'<path class="out" pathLength="1" d="{out}" fill="none" stroke="{c["blue"]}" stroke-width="2" stroke-linecap="round"/>'
+             f'<circle class="end" cx="{w - 14}" cy="{cy - ry - 11}" r="4.5" fill="{c["blue"]}"/>')
+    css = """.out{stroke-dasharray:1;animation:out 10s ease-in-out infinite}@keyframes out{0%,20%{stroke-dashoffset:1}45%,92%{stroke-dashoffset:0;opacity:1}98%,100%{stroke-dashoffset:0;opacity:0}}
+.end{animation:end 10s infinite}@keyframes end{0%,43%{opacity:0}46%,92%{opacity:1}98%,100%{opacity:0}}"""
+    return svg(w, h, "\n".join(b), css)
 
 
-def year(today):
-    start, end = datetime.date(today.year, 1, 1), datetime.date(today.year + 1, 1, 1)
-    done = (today - start).days / (end - start).days
-    rnd, cells, pct = random.Random(11), 50, f"{round(done * 100)}%"
-    full = round(done * cells)
-    b = ['<defs><linearGradient id="dusk" x2="0" y2="1"><stop offset="0" stop-color="#2a1b6b"/><stop offset="1" stop-color="#6a2c91"/></linearGradient></defs>',
-         '<rect width="800" height="84" rx="14" fill="url(#dusk)"/>']
-    b += [f'<rect class="st" x="{rnd.randrange(12, 788)}" y="{rnd.randrange(8, 44)}" width="2" height="2" fill="#fff" style="animation-delay:-{rnd.random() * 4:.1f}s"/>' for _ in range(22)]
-    b += [text(f"LOADING {today.year + 1}", 26, 16, 3, CREAM), text(pct, 774 - (len(pct) * 4 - 1) * 3, 16, 3, "#ffd23f")]
-    b += [f'<rect x="{26 + i * 15}" y="52" width="13" height="16" rx="2" fill="#ffd23f"/>' if i < full else
-          f'<rect x="{26 + i * 15}" y="52" width="13" height="16" rx="2" fill="#fff" opacity=".16"/>' for i in range(cells)]
-    cat = max(26, 26 + full * 15 - 35)  # asleep on the newest filled cell
-    b += [bitmap(LOAF, cat, 37, 3, CREAM), text("Z", cat + 2, 24, 2, CREAM, cls="up")]
-    css = """@keyframes tw{0%,100%{opacity:1}50%{opacity:.2}}
-@keyframes up{0%{opacity:0;transform:none}25%{opacity:1}100%{opacity:0;transform:translateY(-10px)}}
-.st{animation:tw 4s infinite}
-.up{animation:up 2.4s infinite}"""
-    return svg(800, 84, "\n".join(b), css)
+def posts(feed, n=3):
+    """The newest n entries of an Atom feed, as a Markdown list."""
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    items = []
+    for e in ET.fromstring(feed).findall("a:entry", ns)[:n]:
+        title = re.sub(r"([\\\[\]<>*_`])", r"\\\1", " ".join(e.findtext("a:title", "", ns).split()))
+        date = datetime.date.fromisoformat(e.findtext("a:published", "", ns)[:10])
+        url = urllib.parse.quote(e.find("a:link", ns).get("href"), safe=":/?#=&%+,;@~")
+        items.append(f"- [{title}]({url}) <sub>{date:%b %Y}</sub>")
+    return "\n".join(items)
 
 
-def chalk(days):
-    totals = [0] * 7
-    for d in days:
-        totals[d["weekday"]] += d["contributionCount"]
-    totals = totals[1:] + totals[:1]  # Monday first
-    top, white = max(max(totals), 1), "#f4f1e8"
-    hand = "font-family=\"'Chalkboard SE','Marker Felt','Comic Sans MS','Segoe Print',cursive\" stroke=\"none\""
-    b = ['<defs><filter id="rough"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="4"/>'
-         '<feDisplacementMap in="SourceGraphic" scale="2.4"/></filter></defs>',
-         '<rect width="400" height="300" rx="14" fill="#8a5a2b"/><rect x="12" y="12" width="376" height="276" rx="6" fill="#2f4f43"/>',
-         '<ellipse cx="130" cy="150" rx="120" ry="50" fill="#fff" opacity=".035"/><ellipse cx="290" cy="90" rx="80" ry="34" fill="#fff" opacity=".03"/>',
-         '<g filter="url(#rough)" fill="none" stroke-linecap="round" stroke-linejoin="round">',
-         f'<text {hand} x="34" y="52" font-size="21" fill="{white}">commits by weekday</text>',
-         f'<path d="M36 238H364" stroke="{white}" stroke-width="3"/>',
-         f'<path d="M330 40l-4 -16l10 8q6 -3 12 0l10 -8l-4 16q0 12 -12 12t-12 -12zM336 42h.5M348 42h.5" stroke="{white}" stroke-width="2.5"/>']
-    for k, (tot, letter) in enumerate(zip(totals, "MTWTFSS")):
-        x, hgt = 50 + k * 44, max(7, 140 * tot / top)
-        color = "#ffe27a" if tot == top else white
-        zig = f"M{x} 234" + "".join(f"L{x + (28 if n % 2 else 0)} {234 - n * 7}" for n in range(1, int(hgt / 7) + 1))
-        b.append(f'<path class="sc" pathLength="1" d="{zig}" stroke="{color}" stroke-width="4.5" style="animation-delay:{k * .22:.2f}s"/>'
-                 f'<text {hand} x="{x + 14}" y="262" font-size="17" text-anchor="middle" fill="{white}">{letter}</text>')
-        if tot == top:
-            b.append(f'<text {hand} x="{x + 14}" y="{222 - hgt:.0f}" font-size="15" text-anchor="middle" fill="#ff9ec4">busiest!</text>')
-    b.append("</g>")
-    css = """@keyframes sc{from{stroke-dashoffset:1}}
-.sc{stroke-dasharray:1;animation:sc .9s ease-out backwards}"""
-    return svg(400, 300, "\n".join(b), css)
+assert posts('<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>A [b]</title><link href="https://x.y/z"/>'
+             '<published>2026-11-20T00:00:00Z</published></entry></feed>') == r"- [A \[b\]](https://x.y/z) <sub>Nov 2026</sub>"
 
 
 def fetch():
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
         sys.exit("No token. Run: GH_TOKEN=$(gh auth token) python3 build.py")
-    query = ("query($u:String!){user(login:$u){repositories(first:100,ownerAffiliations:OWNER,isFork:false){nodes{stargazerCount languages(first:10,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}}}}"
-             "contributionsCollection{contributionCalendar{totalContributions weeks{contributionDays{contributionCount weekday}}}}}}")
+    query = "query($u:String!){user(login:$u){contributionsCollection{contributionCalendar{weeks{contributionDays{date contributionCount}}}}}}"
     req = urllib.request.Request("https://api.github.com/graphql",
                                  json.dumps({"query": query, "variables": {"u": LOGIN}}).encode(),
                                  {"Authorization": f"bearer {token}"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.load(r)["data"]["user"]
+        weeks = json.load(r)["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
+    return [d for wk in weeks for d in wk["contributionDays"]]
 
 
 def main():
-    user = fetch()
-    cal = user["contributionsCollection"]["contributionCalendar"]
-    counts = [d["contributionCount"] for wk in cal["weeks"] for d in wk["contributionDays"]]
+    days = fetch()
     OUT.mkdir(exist_ok=True)
-    (OUT / "rooftops.svg").write_text(rooftops(cal["weeks"]))
-    (OUT / "scores.svg").write_text(scores([
-        ("YEAR TOTAL", cal["totalContributions"]),
-        ("STARS", sum(r["stargazerCount"] for r in user["repositories"]["nodes"])),
-        ("BEST DAY", max(counts)),
-        ("ACTIVE DAYS", sum(1 for c in counts if c)),
-        ("BEST STREAK", longest_run(counts)),
-    ]))
-    sizes = {}
-    for repo in user["repositories"]["nodes"]:
-        for edge in repo["languages"]["edges"]:
-            sizes[edge["node"]["name"]] = sizes.get(edge["node"]["name"], 0) + edge["size"]
-    biggest = sorted(sizes.items(), key=lambda kv: -kv[1])[:4]
-    (OUT / "tank.svg").write_text(tank([(name, size / sum(sizes.values())) for name, size in biggest]))
-    # ponytail: the day rolls over on Japan time; make it an env var if that ever needs to change
-    today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date()
-    (OUT / "mixtape.svg").write_text(mixtape(counts, today))
-    (OUT / "year.svg").write_text(year(today))
-    days = [d for wk in cal["weeks"] for d in wk["contributionDays"]]
-    (OUT / "chalk.svg").write_text(chalk(days))
+    for theme, c in THEMES.items():
+        for name, art in (("sea", sea(days, c)), ("neck", neck(c)), ("memory", memory(c)), ("loop", loop(c))):
+            (OUT / f"{name}-{theme}.svg").write_text(art, encoding="utf-8")
+    try:
+        with urllib.request.urlopen(FEED, timeout=30) as r:
+            latest = posts(r.read())
+    except Exception as e:  # whatever is wrong with the feed, the figures above still ship
+        print(f"Blog feed unusable, keeping the current links: {e!r}", file=sys.stderr)
+        return
+    if not latest:
+        return
+    readme = ROOT / "README.md"
+    readme.write_text(re.sub(r"(<!-- posts -->\n).*?(\n<!-- /posts -->)", lambda m: m[1] + latest + m[2], readme.read_text(), flags=re.S))
 
 
 if __name__ == "__main__":
