@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the profile's figures into assets/ and refreshes the blog links in README.md. Stdlib only.
+"""Draws the profile's figures into assets/. Stdlib only.
 
     GH_TOKEN=$(gh auth token) python3 build.py
 
@@ -17,17 +17,12 @@ import json
 import math
 import os
 import random
-import re
 import sys
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-ROOT = Path(__file__).parent
-OUT = ROOT / "assets"
+OUT = Path(__file__).parent / "assets"
 LOGIN = os.environ.get("GITHUB_REPOSITORY_OWNER", "zichuanxu")
-FEED = "https://zichuanxu.me/feed.xml"
 
 # The palette of zichuanxu.me. `paper` is GitHub's own page colour, so the figures sit on the page without a card.
 THEMES = {
@@ -241,22 +236,6 @@ def loop(c):
     return svg(w, h, "\n".join(b), css)
 
 
-def posts(feed, n=3):
-    """The newest n entries of an Atom feed, as a Markdown list."""
-    ns = {"a": "http://www.w3.org/2005/Atom"}
-    items = []
-    for e in ET.fromstring(feed).findall("a:entry", ns)[:n]:
-        title = re.sub(r"([\\\[\]<>*_`])", r"\\\1", " ".join(e.findtext("a:title", "", ns).split()))
-        date = datetime.date.fromisoformat(e.findtext("a:published", "", ns)[:10])
-        url = urllib.parse.quote(e.find("a:link", ns).get("href"), safe=":/?#=&%+,;@~")
-        items.append(f"- [{title}]({url}) <sub>{date:%b %Y}</sub>")
-    return "\n".join(items)
-
-
-assert posts('<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>A [b]</title><link href="https://x.y/z"/>'
-             '<published>2026-11-20T00:00:00Z</published></entry></feed>') == r"- [A \[b\]](https://x.y/z) <sub>Nov 2026</sub>"
-
-
 def fetch():
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -276,16 +255,6 @@ def main():
     for theme, c in THEMES.items():
         for name, art in (("sea", sea(days, c)), ("neck", neck(c)), ("memory", memory(c)), ("loop", loop(c))):
             (OUT / f"{name}-{theme}.svg").write_text(art, encoding="utf-8")
-    try:
-        with urllib.request.urlopen(FEED, timeout=30) as r:
-            latest = posts(r.read())
-    except Exception as e:  # whatever is wrong with the feed, the figures above still ship
-        print(f"Blog feed unusable, keeping the current links: {e!r}", file=sys.stderr)
-        return
-    if not latest:
-        return
-    readme = ROOT / "README.md"
-    readme.write_text(re.sub(r"(<!-- posts -->\n).*?(\n<!-- /posts -->)", lambda m: m[1] + latest + m[2], readme.read_text(), flags=re.S))
 
 
 if __name__ == "__main__":

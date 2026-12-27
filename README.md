@@ -1,4 +1,4 @@
-<!-- The figures and the Writing list are redrawn daily by build.py, through .github/workflows/profile.yml. -->
+<!-- The figures are redrawn daily by build.py, through .github/workflows/profile.yml. -->
 
 <p align="center">
   <a href="https://zichuanxu.me/"><picture>
@@ -38,16 +38,5 @@ I build AI agents at [Initial. S](https://initial-s.com/) in Tokyo, from the age
 **[MemShift](https://github.com/zichuanxu/memshift)** tests a model-written memory of a person after something changes, such as the records, the definitions or the model doing the writing. Did the memory notice, and if so, is the new value right? [Paper](https://arxiv.org/abs/2611.02338)
 
 **[Closing the loop](https://github.com/zichuanxu/closing-the-loop)** is about small reasoning models that repeat themselves until they run out of tokens. A fixed rule for editing the weights takes Qwen3.5-0.8B, in thinking mode, from 7.4% to 56.3% on MATH-500. [Post](https://zichuanxu.me/blog/closing-the-loop/) · [Model](https://huggingface.co/zichuanxu/Qwen3.5-0.8B-CLC-sel)
-
-### Tools
-
-**[cs-paper-figure](https://github.com/zichuanxu/cs-paper-figure-skill)** and **[cs-paper-table](https://github.com/zichuanxu/cs-paper-table-skill)** are agent skills for drawing the figures and typesetting the tables in computer-science papers.
-
-### Writing
-
-<!-- posts -->
-- [How Lauren Tan learned to trust an overnight merge](https://zichuanxu.me/blog/learning-from-lauren-tan/) <sub>Nov 2026</sub>
-- [Closing the loop: a simple rule beats an agent-written weight edit](https://zichuanxu.me/blog/closing-the-loop/) <sub>Nov 2026</sub>
-<!-- /posts -->
 
 <sub>The sea is my last year of contributions, one swell per week. [build.py](build.py) redraws it every morning.</sub>
